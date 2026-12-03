@@ -51,6 +51,15 @@ live: outro PC com uma versão antiga aberta na página manda mensagem até com 
   (notificação quando a live abrir), **–** minimiza.
 - **Desativar aqui** — tira o canal da lista.
 
+## Meu painel (aamcell.com.br/painel)
+Os números do dia (mensagens, tempo valendo, peixes/pontos, última e próxima mensagem, ocorrências) aparecem também
+no **Meu painel**, junto com a bancada de iPhones e as notícias do PlayStation:
+1. Entre em `aamcell.com.br/painel` (conta de administrador) → aba **Kick** → **Gerar código** → **Copiar**.
+2. Na live, no painel do auto-chat, toque em **🔗 Painel** e cole o código. Vira **🔗 Painel ✓** quando está chegando.
+
+Ele manda os números a cada minuto e logo depois de cada mensagem. Precisa do Tampermonkey (a versão de colar no
+Console não manda). O código fica só neste navegador; gerar outro no painel desliga o anterior.
+
 ## Canais
 Já vem ligado em `gabepeixe`, `brabox` e `orenatovicente`. Em qualquer outro canal aparece o botão
 **🤖 Ativar auto-chat aqui** (o ✕ esconde o botão naquele canal). Se você trocar de canal na mesma aba,

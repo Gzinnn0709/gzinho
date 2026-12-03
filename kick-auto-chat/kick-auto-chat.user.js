@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         Kick auto-chat Gabepeixe
 // @namespace    gzinho
-// @version      4.1
+// @version      4.2
 // @description  Manda uma mensagem a cada 6-10 min (regra de pontos de cada canal) nos canais da Kick que você ativar, só com a live no ar
 // @match        https://kick.com/*
 // @noframes
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      aamcell.com.br
+// @connect      www.aamcell.com.br
 // @run-at       document-idle
 // @updateURL    https://github.com/Gzinnn0709/gzinho/raw/claude/gabepeixe-pontos-automatico-d2ra5w/kick-auto-chat/kick-auto-chat.user.js
 // @downloadURL  https://github.com/Gzinnn0709/gzinho/raw/claude/gabepeixe-pontos-automatico-d2ra5w/kick-auto-chat/kick-auto-chat.user.js
@@ -17,8 +19,10 @@
 // No painel: pausar, mandar agora, idioma das frases, minimizar e desativar o canal.
 (() => {
   "use strict";
-  const VERSAO = "4.1";
-  const T = window.__autoChatTeste || {};            // só para os testes automáticos (acelera os tempos)
+  const VERSAO = "4.2";
+  // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
+  const W = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+  const T = W.__autoChatTeste || {};            // só para os testes automáticos (acelera os tempos)
   const tempo = (padrao, chave) => (T[chave] ?? padrao);
 
   // ======================= CONFIGURAÇÃO =======================
@@ -305,6 +309,7 @@
           <button type="button" data-a="idioma" title="Idioma das frases (Auto escolhe pelo chat)"></button>
           <button type="button" data-a="emotes" title="Mandar junto um emote do chat deste canal"></button>
           <button type="button" data-a="avisos" hidden>🔔 Avisos</button>
+          <button type="button" data-a="painel" title="Mandar os números para o Meu painel (aamcell.com.br/painel)"></button>
           <button type="button" data-a="desativar" title="Parar de mandar mensagens neste canal">Desativar aqui</button>
         </div>
       </div>`;
@@ -349,6 +354,9 @@
       ultEl.textContent = (ult ? `Última mensagem: há ${Math.floor((Date.now() - ult) / 60000)} min` : "Última mensagem: —") + (risco ? ` ⚠ perto de ${regra.janela} min sem escrever (a pausa não conta)` : "");
       ultEl.classList.toggle("risco", risco);
       $('[data-a="pausa"]').textContent = pausado() ? "▶ Retomar" : "⏸ Pausar";
+      const pOk = ler("painelOk", 0);
+      $('[data-a="painel"]').hidden = typeof GM_xmlhttpRequest === "undefined";
+      $('[data-a="painel"]').textContent = !ler("painelChave", "") ? "🔗 Painel" : pOk > 0 && Date.now() - pOk < 5 * 60000 ? "🔗 Painel ✓" : pOk < 0 ? "🔗 Painel ⚠" : "🔗 Painel";
       const id = idiomaEscolhido();
       $('[data-a="idioma"]').textContent = id === "auto" ? "🌐 Auto" : id === "es" ? "🌐 ES" : "🌐 PT";
       const nEmotes = fonteEmotes().length;
@@ -427,12 +435,33 @@
       if (t && !ehNosso(t)) return false;                 // você está digitando: não recarrega
       gravar(`recarga:${canal}`, Date.now());
       registrar(canal, `recarreguei a página: ${motivo}`);
-      if (T.semRecarregar) { window.__autoChatRecarregou = motivo; return true; }
+      if (T.semRecarregar) { W.__autoChatRecarregou = motivo; return true; }
       location.reload();
       return true;
     };
+    // Meu painel (aamcell.com.br/painel): manda os números do dia a cada minuto e depois de cada envio.
+    // Só funciona no Tampermonkey (precisa do GM_xmlhttpRequest) e com o código colado no botão "Painel".
+    const relatar = () => {
+      const chave = ler("painelChave", "");
+      if (!chave || typeof GM_xmlhttpRequest === "undefined") return;
+      const e = estatHoje(canal);
+      const dados = {
+        canal, status: pausado() ? "pausado" : status, msgs: e.msgs || 0, minutos: e.minutos || 0,
+        pts: Math.floor((e.minutos || 0) / regra.janela) * regra.pontos,
+        possiveis: Math.floor(((e.aoVivo || 0) + (e.parado || 0)) / regra.janela) * regra.pontos,
+        unidade: regra.unidade, janela: regra.janela, ultimo: ler(`ultimo:${canal}`, 0), proximo, versao: VERSAO,
+        ocorrencias: ocorrHoje(canal).slice(-8)
+      };
+      try {
+        GM_xmlhttpRequest({ method: "POST", url: "https://www.aamcell.com.br/api/painel/kick/relato", timeout: 15000,
+          headers: { "Content-Type": "application/json", "X-Chave": chave }, data: JSON.stringify(dados),
+          onload: (r) => { gravar("painelOk", r.status === 200 ? Date.now() : -r.status); },
+          onerror: () => gravar("painelOk", -1) });
+      } catch (er) {}
+    };
     const deuCerto = (msg, idioma, clima, conferida) => {
       somarHoje(canal, "msgs"); gravar(`ultimo:${canal}`, Date.now());
+      setTimeout(relatar, 500);
       falhasSeguidas = 0;
       semEmoteAgora = false;   // enviou: pode voltar a usar emote
       log(`${conferida ? "\u2713 Apareceu no chat" : "Enviado"} [${idioma} \u00b7 ${clima}]: "${msg}"`);
@@ -596,6 +625,14 @@
       if (a === "idioma") { const ordem = ["auto", "pt", "es"]; gravar(`idioma:${canal}`, ordem[(ordem.indexOf(idiomaEscolhido()) + 1) % 3]); }
       if (a === "emotes") { gravar("emotesLig", !emotesLigados()); log(emotesLigados() ? "Emotes do chat: ligados" : "Emotes do chat: desligados"); }
       if (a === "avisos" && window.Notification) Notification.requestPermission().then(atualizarPainel);
+      if (a === "painel") {
+        if (typeof GM_xmlhttpRequest === "undefined") { log("O Meu painel só funciona com o auto-chat instalado pelo Tampermonkey."); return; }
+        const cod = prompt("Cole o código do Meu painel (aamcell.com.br/painel → Kick → Gerar código).\nDeixe vazio para desconectar.", "");
+        if (cod === null) return;
+        gravar("painelChave", cod.trim()); gravar("painelOk", 0);
+        log(cod.trim() ? "Painel conectado: os números vão a cada minuto." : "Painel desconectado.");
+        relatar();
+      }
       if (a === "desativar") { gravar("canais", canaisAtivos().filter(c => c !== canal)); rotear(true); return; }
       if (a === "fecharDesc") { $('[data-al="descartada"]').hidden = true; return; }
       if (a === "fecharMudo") gravar("mudoOk", true);
@@ -621,6 +658,7 @@
       const agora = Date.now(), lacuna = agora - pulsoLocal;
       pulsoLocal = agora;
       gravar(`pulso:${canal}`, agora);                  // "estou rodando" (para medir quanto tempo a aba ficou parada)
+      relatar();
       // o minuto atrasou muito: o Chrome congelou a aba ou o computador suspendeu (nesse tempo nada roda)
       if (lacuna > tempo(3 * 60000, "lacunaMs") && status === "aovivo") {
         const min = Math.round(lacuna / 60000);
@@ -668,7 +706,7 @@
 
   // ======================= CONVIVÊNCIA COM OUTRAS CÓPIAS =======================
   let roteador = null;
-  const encerrarTudo = () => { clearInterval(roteador); if (atual) atual.encerrar(); atual = null; tirarPilula(); css.remove(); if (window.__autoChat === eu) delete window.__autoChat; };
+  const encerrarTudo = () => { clearInterval(roteador); if (atual) atual.encerrar(); atual = null; tirarPilula(); css.remove(); if (W.__autoChat === eu) delete W.__autoChat; };
   const eu = {
     versao: VERSAO,
     encerrar: encerrarTudo,                          // cópias 3.0+ usam este para trocar de versão
@@ -676,19 +714,19 @@
     stop: () => barrarCopiaAntiga(),                 // as até 2.2 chamam stop() ao começar
     enviar: () => atual && atual.enviar()
   };
-  const anterior = window.__autoChat;
+  const anterior = W.__autoChat;
   if (anterior) {
     if (typeof anterior.encerrar === "function") anterior.encerrar();
     else { pararAntiga(anterior); barrarCopiaAntiga(); }
   }
-  window.__autoChat = eu;
+  W.__autoChat = eu;
   roteador = setInterval(() => {
     // cópia antiga que começou depois desta: desliga ela e volta a ser a cópia ativa
-    if (window.__autoChat !== eu) {
-      const outro = window.__autoChat;
+    if (W.__autoChat !== eu) {
+      const outro = W.__autoChat;
       if (outro && typeof outro.encerrar === "function") { encerrarTudo(); return; }   // versão mais nova assumiu
       if (outro) { pararAntiga(outro); barrarCopiaAntiga(); }
-      window.__autoChat = eu;
+      W.__autoChat = eu;
     }
     rotear(false);
   }, tempo(1000, "roteadorMs"));
