@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kick auto-chat Gabepeixe
 // @namespace    gzinho
-// @version      4.2
+// @version      4.3
 // @description  Manda uma mensagem a cada 6-10 min (regra de pontos de cada canal) nos canais da Kick que você ativar, só com a live no ar
 // @match        https://kick.com/*
 // @noframes
@@ -13,13 +13,17 @@
 // @downloadURL  https://github.com/Gzinnn0709/gzinho/raw/claude/gabepeixe-pontos-automatico-d2ra5w/kick-auto-chat/kick-auto-chat.user.js
 // ==/UserScript==
 
-// Kick auto-chat 3.5 — manda uma mensagem de 6 a 10 min (conforme a regra de pontos de cada canal), só com a live no ar.
+// Kick auto-chat 4.3 — manda uma mensagem de 6 a 10 min (conforme a regra de pontos de cada canal), só com a live no ar.
 // Conta como enviada quando a Kick aceita (o campo de digitar esvazia); a conferência no chat é só um rótulo extra.
 // Instale pelo Tampermonkey (arquivo kick-auto-chat.user.js). Também funciona colado no Console (F12).
 // No painel: pausar, mandar agora, idioma das frases, minimizar e desativar o canal.
+// 4.3: SÓ UMA aba/cópia conta minutos e manda mensagens (eleição de líder por localStorage) — antes cada aba
+// somava 1 min por minuto no mesmo contador do dia e os minutos multiplicavam (2 abas = 2x; ~4 cópias numa
+// live de 12h = ~50h). Minutos só valem até 15 min depois da última mensagem (a pausa não conta) e nunca
+// mais que o tempo real do dia. O relato agora traz a data do dia.
 (() => {
   "use strict";
-  const VERSAO = "4.2";
+  const VERSAO = "4.3";
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
   const W = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
   const T = W.__autoChatTeste || {};            // só para os testes automáticos (acelera os tempos)
@@ -86,6 +90,44 @@
   const hoje = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
   const estatHoje = (canal) => ler(`dia:${canal}:${hoje()}`, { msgs: 0, minutos: 0 });
   const somarHoje = (canal, campo, n = 1) => { const e = estatHoje(canal); e[campo] = (e[campo] || 0) + n; gravar(`dia:${canal}:${hoje()}`, e); };
+  // AUTOCHAT-4-3-TESTAVEL-INICIO
+  // ---------- líder entre abas/cópias (4.3) ----------
+  // O localStorage é o MESMO em todas as abas do navegador e em todas as
+  // cópias do script: sem líder, cada aba/cópia soma 1 min por minuto no
+  // mesmo contador do dia e os minutos multiplicam (2 abas = 2x; ~4 cópias
+  // numa live de 12h14 = ~50h). Só o líder conta minutos, registra "parado"
+  // e manda mensagens. O líder renova o pulso a cada 5 s; se ele fechar, a
+  // próxima aba assume em até 15 s. (A proteção W.__autoChat só vale dentro
+  // da MESMA janela — por isso não bastava.)
+  const MEU_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const PULSO_LIDER_MS = 15000;
+  const liderAtual = (canal) => ler(`lider:${canal}`, null);
+  const euSouLider = (canal) => { const l = liderAtual(canal); return !!l && l.id === MEU_ID && Date.now() - (l.ate || 0) <= PULSO_LIDER_MS; };
+  const tentarLider = (canal) => {
+    const agora = Date.now();
+    const l = liderAtual(canal);
+    if (!l || !l.id || agora - (l.ate || 0) > PULSO_LIDER_MS) { gravar(`lider:${canal}`, { id: MEU_ID, ate: agora }); return true; }
+    if (l.id === MEU_ID) { gravar(`lider:${canal}`, { id: MEU_ID, ate: agora }); return true; }   // renova o meu pulso
+    return false;
+  };
+  // Minutos reais desde a meia-noite local: teto do que o dia pode ter.
+  const minutosDiaAteAgora = () => { const a = new Date(); return a.getHours() * 60 + a.getMinutes(); };
+  // Minutos que valem de verdade hoje: nunca mais que o tempo real do dia,
+  // nem mais que a janela depois da última mensagem (a pausa não conta).
+  // Sem mensagem hoje, nenhum minuto vale. O contador é por dia (a chave
+  // muda à 00:00) — não existe contador total; as "50h" eram multiplicação.
+  const minutosValidosHoje = (canal, e) => {
+    const regra = regraDe(canal);
+    let m = Math.min(e.minutos || 0, minutosDiaAteAgora());
+    const ult = ler(`ultimo:${canal}`, 0);
+    if (ult) {
+      const inicio = new Date(); inicio.setHours(0, 0, 0, 0);
+      if (ult < inicio.getTime()) return 0;   // última mensagem foi ontem: hoje ainda não vale nada
+      m = Math.min(m, Math.floor((ult - inicio.getTime()) / 60000) + regra.janela);
+    } else if (!(e.msgs || 0)) m = 0;
+    return Math.max(0, m);
+  };
+  // AUTOCHAT-4-3-TESTAVEL-FIM
   const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
   // Ocorrências do dia: o que fez perder (ou quase perder) pontos, para mostrar no painel
   const ocorrHoje = (canal) => ler(`ocorr:${canal}:${hoje()}`, []);
@@ -271,7 +313,7 @@
     // Prazo: a próxima mensagem sai no máximo 2,5 min antes de completar a janela desde a última que APARECEU no chat
     // (folga para o Chrome atrasar o relógio de abas em segundo plano e para uma tentativa extra)
     const MARGEM_MS = tempo(150000, "margemMs");
-    let parado = false, timer = null, tick = null, minuto = null, vigia = null;
+    let parado = false, timer = null, tick = null, minuto = null, vigia = null, liderTimer = null;
     let proximo = 0, status = "carregando", checagensOff = 0, copiaFora = "", baseFora = null, semCampo = 0, aoVivoDesde = 0;
     let enviando = false, falhasSeguidas = 0, ultimoTexto = "", pulsoLocal = Date.now();
     let bloqueadoAte = 0;
@@ -336,14 +378,15 @@
       if (parado) return;
       const st = pausado() ? "pausado" : status;
       painel.dataset.st = st;
-      const textos = { carregando: "Conferindo se a live está no ar…", aovivo: Date.now() < bloqueadoAte ? `⏳ Em timeout · volta em ${relogio()}` : enviando ? "🔴 Ao vivo · conferindo…" : `🔴 Ao vivo · próxima em ${relogio()}`, offline: `Live offline · confere de novo em ${relogio()}`, pausado: "⏸ Pausado (não manda nada)" };
+      const textos = { carregando: "Conferindo se a live está no ar…", aovivo: Date.now() < bloqueadoAte ? `⏳ Em timeout · volta em ${relogio()}` : enviando ? "🔴 Ao vivo · conferindo…" : `🔴 Ao vivo · próxima em ${relogio()}${euSouLider(canal) ? "" : " · outra aba contando"}`, offline: `Live offline · confere de novo em ${relogio()}`, pausado: "⏸ Pausado (não manda nada)" };
       $(".ac-st").textContent = textos[st] || st;
       $(".ac-mini").textContent = st === "pausado" ? "⏸" : st === "aovivo" ? relogio() : "off";
       const e = estatHoje(canal);
       $(".ac-msgs").textContent = e.msgs || 0;
-      $(".ac-min").textContent = `${Math.floor((e.minutos || 0) / 60)}h${String((e.minutos || 0) % 60).padStart(2, "0")}`;
-      const pts = Math.floor((e.minutos || 0) / regra.janela) * regra.pontos;
-      const possiveis = Math.floor(((e.aoVivo || 0) + (e.parado || 0)) / regra.janela) * regra.pontos;   // se nada tivesse falhado
+      const minValidos = minutosValidosHoje(canal, e);   // 4.3: mostra o que vale, não o contador cru (que podia estar multiplicado)
+      $(".ac-min").textContent = `${Math.floor(minValidos / 60)}h${String(minValidos % 60).padStart(2, "0")}`;
+      const pts = Math.floor(minValidos / regra.janela) * regra.pontos;
+      const possiveis = Math.min(Math.floor(((e.aoVivo || 0) + (e.parado || 0)) / regra.janela) * regra.pontos, Math.floor(minutosDiaAteAgora() / regra.janela) * regra.pontos);   // se nada tivesse falhado
       $(".ac-pts").textContent = pts;
       $(".ac-poss").textContent = possiveis > pts ? ` de ${possiveis}` : "";
       $(".ac-un").textContent = regra.unidade;
@@ -445,10 +488,12 @@
       const chave = ler("painelChave", "");
       if (!chave || typeof GM_xmlhttpRequest === "undefined") return;
       const e = estatHoje(canal);
+      const minutos = minutosValidosHoje(canal, e);   // 4.3: manda o que vale, não o contador cru
+      const tetoMin = minutosDiaAteAgora();
       const dados = {
-        canal, status: pausado() ? "pausado" : status, msgs: e.msgs || 0, minutos: e.minutos || 0,
-        pts: Math.floor((e.minutos || 0) / regra.janela) * regra.pontos,
-        possiveis: Math.floor(((e.aoVivo || 0) + (e.parado || 0)) / regra.janela) * regra.pontos,
+        canal, data: hoje(), status: pausado() ? "pausado" : status, msgs: e.msgs || 0, minutos,
+        pts: Math.floor(minutos / regra.janela) * regra.pontos,
+        possiveis: Math.min(Math.floor(((e.aoVivo || 0) + (e.parado || 0)) / regra.janela) * regra.pontos, Math.floor(tetoMin / regra.janela) * regra.pontos),
         unidade: regra.unidade, janela: regra.janela, ultimo: ler(`ultimo:${canal}`, 0), proximo, versao: VERSAO,
         ocorrencias: ocorrHoje(canal).slice(-8)
       };
@@ -497,6 +542,7 @@
     const enviar = async (manual) => {
       if (parado || enviando) return { r: "ocupado" };
       if (slugAtual() !== canal) { log("Você saiu deste canal: não mandei nada."); return { r: "fora" }; }   // trocou de canal na mesma aba
+      if (!manual && !tentarLider(canal)) return { r: "semlider", espera: tempo(30000, "semLiderMs") };   // 4.3: só o líder manda sozinho (o botão "Enviar agora" passa)
       if (!manual) {
         const desde = Date.now() - ler(`ultimo:${canal}`, 0);
         if (desde < PISO_MS) return { r: "cedo", espera: PISO_MS - desde + 1000 };   // mandou há pouco: segura
@@ -645,33 +691,46 @@
     document.addEventListener("resume", aoVoltar);
     const encerrar = () => {
       parado = true;
-      clearTimeout(timer); clearInterval(tick); clearInterval(minuto); clearInterval(vigia);
+      clearTimeout(timer); clearInterval(tick); clearInterval(minuto); clearInterval(vigia); clearInterval(liderTimer);
       document.removeEventListener("visibilitychange", aoVoltar);
       document.removeEventListener("resume", aoVoltar);
       painel.remove();
     };
     tick = setInterval(atualizarPainel, 1000);
+    // 4.3: o líder renova o pulso a cada 5 s (o tick de 1 min pode atrasar
+    // numa aba em segundo plano) — só enquanto pode contar; pausado ou
+    // offline, o pulso expira e outra aba assume.
+    liderTimer = setInterval(() => { if (status === "aovivo" && !pausado() && slugAtual() === canal && euSouLider(canal)) gravar(`lider:${canal}`, { id: MEU_ID, ate: Date.now() }); }, 5000);
+    tentarLider(canal);   // assume a liderança já no início, se estiver livre
     // minutos com a live no ar e o script ligado (para estimar os pontos do dia pela regra do canal)
     gravar(`pulso:${canal}`, Date.now());
     minuto = setInterval(() => {
       if (parado) return;
       const agora = Date.now(), lacuna = agora - pulsoLocal;
       pulsoLocal = agora;
+      // 4.3: SÓ O LÍDER conta, registra e relata. Antes, cada aba/cópia
+      // somava 1 min por minuto no mesmo contador do dia (2 abas = 2x).
+      const possoContar = status === "aovivo" && !pausado() && slugAtual() === canal;
+      const lider = possoContar && tentarLider(canal);
+      if (!lider) return;
       gravar(`pulso:${canal}`, agora);                  // "estou rodando" (para medir quanto tempo a aba ficou parada)
       relatar();
       // o minuto atrasou muito: o Chrome congelou a aba ou o computador suspendeu (nesse tempo nada roda)
-      if (lacuna > tempo(3 * 60000, "lacunaMs") && status === "aovivo") {
+      if (lacuna > tempo(3 * 60000, "lacunaMs")) {
         const min = Math.round(lacuna / 60000);
         registrar(canal, `a aba ficou parada ${min} min (${hhmm(agora - lacuna)}–${hhmm(agora)}): Chrome congelou a aba ou o computador suspendeu`);
         somarHoje(canal, "parado", min);
       }
-      if (status === "aovivo" && !pausado() && slugAtual() === canal) {
-        somarHoje(canal, "aoVivo");                       // tempo de live com o script ligado (para "≈ X de Y")
-        const ult = ler(`ultimo:${canal}`, 0);
-        if (ult && agora - ult <= LIMITE_PAUSA_MS) somarHoje(canal, "minutos");
-        atualizarPainel();
-        if (!enviando && agora - proximo > tempo(90000, "atrasoMs")) agendar(0);   // o relógio do envio se perdeu
-      }
+      somarHoje(canal, "aoVivo");                       // tempo de live com o script ligado (para "≈ X de Y")
+      const ult = ler(`ultimo:${canal}`, 0);
+      if (ult && agora - ult <= LIMITE_PAUSA_MS) somarHoje(canal, "minutos");
+      // 4.3: cura o contador do dia (pode ter inflado antes da 4.3): nunca
+      // mais que o tempo real do dia nem que a janela depois da última msg
+      const eHoje = estatHoje(canal);
+      const valido = minutosValidosHoje(canal, eHoje);
+      if ((eHoje.minutos || 0) > valido) { eHoje.minutos = valido; gravar(`dia:${canal}:${hoje()}`, eHoje); }
+      atualizarPainel();
+      if (!enviando && agora - proximo > tempo(90000, "atrasoMs")) agendar(0);   // o relógio do envio se perdeu
     }, tempo(60000, "minutoMs"));
     setTimeout(() => { if (parado) return; vigiarFora(); vigia = setInterval(vigiarFora, 5000); }, tempo(15000, "vigiaMs"));
     log("Carregando…");
