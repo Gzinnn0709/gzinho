@@ -1,4 +1,4 @@
-// Kick auto-chat 4.3 — manda uma mensagem de 6 a 10 min (conforme a regra de pontos de cada canal), só com a live no ar.
+// Kick auto-chat 4.4 — manda uma mensagem de 6 a 10 min (conforme a regra de pontos de cada canal), só com a live no ar.
 // Conta como enviada quando a Kick aceita (o campo de digitar esvazia); a conferência no chat é só um rótulo extra.
 // Instale pelo Tampermonkey (arquivo kick-auto-chat.user.js). Também funciona colado no Console (F12).
 // No painel: pausar, mandar agora, idioma das frases, minimizar e desativar o canal.
@@ -6,9 +6,12 @@
 // somava 1 min por minuto no mesmo contador do dia e os minutos multiplicavam (2 abas = 2x; ~4 cópias numa
 // live de 12h = ~50h). Minutos só valem até 15 min depois da última mensagem (a pausa não conta) e nunca
 // mais que o tempo real do dia. O relato agora traz a data do dia.
+// 4.4: tentarLider() grava o pulso e RELÊ na hora — se outra aba gravou
+// por cima no mesmo instante, o id lido não é o meu e eu não conto neste
+// tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.3";
+  const VERSAO = "4.4";
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
   const W = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
   const T = W.__autoChatTeste || {};            // só para os testes automáticos (acelera os tempos)
@@ -91,7 +94,14 @@
   const tentarLider = (canal) => {
     const agora = Date.now();
     const l = liderAtual(canal);
-    if (!l || !l.id || agora - (l.ate || 0) > PULSO_LIDER_MS) { gravar(`lider:${canal}`, { id: MEU_ID, ate: agora }); return true; }
+    if (!l || !l.id || agora - (l.ate || 0) > PULSO_LIDER_MS) {
+      gravar(`lider:${canal}`, { id: MEU_ID, ate: agora });
+      // 4.4: relê na hora — se outra aba gravou por cima no mesmo instante,
+      // o id lido não é o meu e eu NÃO conto neste tick. O perdedor tenta
+      // de novo no próximo tick (e assume em até 15 s se o líder fechar).
+      const l2 = liderAtual(canal);
+      return !!l2 && l2.id === MEU_ID;
+    }
     if (l.id === MEU_ID) { gravar(`lider:${canal}`, { id: MEU_ID, ate: agora }); return true; }   // renova o meu pulso
     return false;
   };
