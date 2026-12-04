@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kick auto-chat Gabepeixe
 // @namespace    gzinho
-// @version      4.4
+// @version      4.4.1
 // @description  Manda uma mensagem a cada 6-10 min (regra de pontos de cada canal) nos canais da Kick que você ativar, só com a live no ar
 // @match        https://kick.com/*
 // @noframes
@@ -26,7 +26,9 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.4";
+  const VERSAO = "4.4.1";
+  // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
+  const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
   const W = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
   const T = W.__autoChatTeste || {};            // só para os testes automáticos (acelera os tempos)
@@ -404,7 +406,7 @@
       const ult = ler(`ultimo:${canal}`, 0);
       const risco = st === "aovivo" && Date.now() - Math.max(ult, aoVivoDesde) > ALERTA_PAUSA_MS;   // conta a partir do início da live
       const ultEl = $(".ac-ult");
-      ultEl.textContent = (ult ? `Última mensagem: há ${Math.floor((Date.now() - ult) / 60000)} min` : "Última mensagem: —") + (risco ? ` ⚠ perto de ${regra.janela} min sem escrever (a pausa não conta)` : "");
+      ultEl.textContent = (ult ? `Última mensagem: há ${haTempo(Date.now() - ult)}` : "Última mensagem: —") + (risco ? ` ⚠ perto de ${regra.janela} min sem escrever (a pausa não conta)` : "");
       ultEl.classList.toggle("risco", risco);
       $('[data-a="pausa"]').textContent = pausado() ? "▶ Retomar" : "⏸ Pausar";
       const pOk = ler("painelOk", 0);
