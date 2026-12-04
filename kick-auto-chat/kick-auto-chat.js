@@ -11,7 +11,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.4.1";
+  const VERSAO = "4.5";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -113,8 +113,29 @@
   // nem mais que a janela depois da última mensagem (a pausa não conta).
   // Sem mensagem hoje, nenhum minuto vale. O contador é por dia (a chave
   // muda à 00:00) — não existe contador total; as "50h" eram multiplicação.
+  // 4.5: os minutos que valem saem dos HORÁRIOS das mensagens de hoje, e não de um contador
+  // que soma 1 por minuto (cópias duplicadas e abas congeladas inflavam o contador).
+  // Cada mensagem cobre até a próxima, no máximo a janela (15 min): é a regra do app.
+  // "base" = o que o dia já tinha quando a 4.5 começou a anotar (não perde o que veio antes).
+  const enviosHoje = (canal) => { const v = ler(`envios:${canal}:${hoje()}`, null); return v && Array.isArray(v.t) ? v : null; };
+  const coberturaMin = (lista, agora, janelaMin) => {
+    const t = [...lista].sort((a, b) => a - b); let ms = 0;
+    for (let i = 0; i < t.length; i++) { const fim = i + 1 < t.length ? t[i + 1] : agora; ms += Math.max(0, Math.min(janelaMin * 60000, fim - t[i])); }
+    return Math.floor(ms / 60000);
+  };
+  const anotarEnvio = (canal, quando) => {
+    let env = enviosHoje(canal);
+    if (!env) env = { base: minutosValidosHoje(canal, estatHoje(canal)), t: [] };
+    if (env.t.some(x => Math.abs(x - quando) < 5000)) return env;   // já anotado
+    env.t.push(quando); env.t.sort((a, b) => a - b);
+    while (env.t.length > 600) env.t.shift();
+    gravar(`envios:${canal}:${hoje()}`, env);
+    return env;
+  };
   const minutosValidosHoje = (canal, e) => {
     const regra = regraDe(canal);
+    const env = enviosHoje(canal);
+    if (env) return Math.max(0, Math.min((env.base || 0) + coberturaMin(env.t, Date.now(), regra.janela), minutosDiaAteAgora()));
     let m = Math.min(e.minutos || 0, minutosDiaAteAgora());
     const ult = ler(`ultimo:${canal}`, 0);
     if (ult) {
@@ -128,6 +149,8 @@
   const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
   // Ocorrências do dia: o que fez perder (ou quase perder) pontos, para mostrar no painel
   const ocorrHoje = (canal) => ler(`ocorr:${canal}:${hoje()}`, []);
+  // 4.5: mais de uma cópia do auto-chat rodando (mensagens em dobro no chat): avisa no máximo a cada 30 min
+  let avisarCopia = () => {};
   const registrar = (canal, texto) => {
     const l = ocorrHoje(canal);
     l.push({ h: hhmm(Date.now()), t: texto });
@@ -366,6 +389,13 @@
     document.body.appendChild(painel);
     if (ler("minimizado", false)) painel.classList.add("min");
     const log = (t) => { $(".ac-log").textContent = t; console.log(`[auto-chat ${canal}]`, t); };
+    avisarCopia = (motivo) => {
+      const k = `avisoCopia:${canal}`;
+      if (Date.now() - ler(k, 0) < 30 * 60000) return;
+      gravar(k, Date.now());
+      registrar(canal, `⚠ outra cópia do auto-chat está rodando (${motivo}): no Tampermonkey deixe só uma instalada e ativa`);
+      log("⚠ Tem outra cópia do auto-chat mandando mensagens. No Tampermonkey, apague as antigas e deixe só a 4.5.");
+    };
 
     const relogio = () => {
       const s = Math.max(0, Math.round((proximo - Date.now()) / 1000));
@@ -502,7 +532,11 @@
       } catch (er) {}
     };
     const deuCerto = (msg, idioma, clima, conferida) => {
-      somarHoje(canal, "msgs"); gravar(`ultimo:${canal}`, Date.now());
+      const quando = Date.now();
+      const anterior = (enviosHoje(canal) || { t: [] }).t.slice(-1)[0];
+      anotarEnvio(canal, quando);                     // 4.5: antes de mudar o "ultimo" (a base usa o valor antigo)
+      if (anterior && quando - anterior < 60000) avisarCopia("duas mensagens em menos de 1 min");
+      somarHoje(canal, "msgs"); gravar(`ultimo:${canal}`, quando);
       setTimeout(relatar, 500);
       falhasSeguidas = 0;
       semEmoteAgora = false;   // enviou: pode voltar a usar emote
@@ -721,6 +755,10 @@
       somarHoje(canal, "aoVivo");                       // tempo de live com o script ligado (para "≈ X de Y")
       const ult = ler(`ultimo:${canal}`, 0);
       if (ult && agora - ult <= LIMITE_PAUSA_MS) somarHoje(canal, "minutos");
+      // 4.5: mensagem que esta cópia não mandou (uma cópia antiga ainda instalada): conta o horário
+      // (a mensagem saiu de verdade no chat) e avisa para apagar a cópia
+      const env45 = enviosHoje(canal), ultAnotado = env45 ? env45.t.slice(-1)[0] : 0;
+      if (env45 && ult && ult > (ultAnotado || 0) + 5000) { anotarEnvio(canal, ult); avisarCopia("mensagem enviada por outra cópia"); }
       // 4.3: cura o contador do dia (pode ter inflado antes da 4.3): nunca
       // mais que o tempo real do dia nem que a janela depois da última msg
       const eHoje = estatHoje(canal);
