@@ -159,7 +159,13 @@
     while (i > 0 && t[i] - t[i - 1] <= FIM_LIVE_MS) i--;
     const s = t.slice(i), fim = s[s.length - 1];
     const minutos = coberturaMin(s, agora, regra.janela);
-    return { inicio: s[0], fim, msgs: s.length, minutos, pts: Math.floor(minutos / regra.janela) * regra.pontos, acabou: agora - fim > FIM_LIVE_MS };
+    // onde perdeu peixes: intervalos maiores que a janela entre duas mensagens (o que passa da janela não vale)
+    const J = regra.janela * 60000, buracos = [];
+    for (let k = 1; k < s.length; k++) if (s[k] - s[k - 1] > J + 60000) buracos.push({ de: s[k - 1], ate: s[k], min: Math.round((s[k] - s[k - 1]) / 60000) });
+    const fimConta = Math.min(agora, fim + J);
+    const possiveis = Math.floor((fimConta - s[0]) / J) * regra.pontos;
+    return { inicio: s[0], fim, msgs: s.length, minutos, pts: Math.floor(minutos / regra.janela) * regra.pontos, possiveis, acabou: agora - fim > FIM_LIVE_MS,
+      buracos: buracos.sort((x, y) => y.min - x.min).slice(0, 8).sort((x, y) => x.de - y.de) };
   };
   // AUTOCHAT-4-3-TESTAVEL-FIM
   const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
