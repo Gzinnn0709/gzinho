@@ -11,7 +11,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.5";
+  const VERSAO = "4.6";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -144,6 +144,22 @@
       m = Math.min(m, Math.floor((ult - inicio.getTime()) / 60000) + regra.janela);
     } else if (!(e.msgs || 0)) m = 0;
     return Math.max(0, m);
+  };
+  // 4.6: "Esta live" — a live não acaba à 00:00. Junta as mensagens de ontem e de hoje;
+  // a live termina quando passa 1h sem mensagem (live offline). Cada mensagem cobre até a
+  // próxima, no máximo a janela (15 min), igual à conta do dia.
+  const isoDia = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const FIM_LIVE_MS = 60 * 60000;
+  const sessaoLive = (canal, agora = Date.now()) => {
+    const regra = regraDe(canal);
+    const dia = (iso) => { const v = ler(`envios:${canal}:${iso}`, null); return v && Array.isArray(v.t) ? v.t : []; };
+    const t = [...new Set([...dia(isoDia(agora - 86400000)), ...dia(isoDia(agora))])].filter(x => Number.isFinite(x) && x <= agora).sort((a, b) => a - b);
+    if (!t.length) return null;
+    let i = t.length - 1;
+    while (i > 0 && t[i] - t[i - 1] <= FIM_LIVE_MS) i--;
+    const s = t.slice(i), fim = s[s.length - 1];
+    const minutos = coberturaMin(s, agora, regra.janela);
+    return { inicio: s[0], fim, msgs: s.length, minutos, pts: Math.floor(minutos / regra.janela) * regra.pontos, acabou: agora - fim > FIM_LIVE_MS };
   };
   // AUTOCHAT-4-3-TESTAVEL-FIM
   const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
@@ -357,6 +373,7 @@
       <div class="ac-corpo">
         <div class="ac-st"></div>
         <div class="ac-num"><span>Hoje: <b class="ac-msgs">0</b> msg</span><span>Valendo: <b class="ac-min">0h00</b></span><span>≈ <b class="ac-pts">0</b><span class="ac-poss"></span> <span class="ac-un">pts</span></span></div>
+        <div class="ac-num ac-live" hidden><span>Esta live: <b class="ac-lmin">0h00</b></span><span>≈ <b class="ac-lpts">0</b> <span class="ac-lun">pts</span></span><span class="ac-ldesde"></span></div>
         <div class="ac-ult"></div>
         <div class="ac-log"></div>
         <div class="ac-alerta" data-al="antiga" hidden></div>
@@ -417,6 +434,15 @@
       $(".ac-pts").textContent = pts;
       $(".ac-poss").textContent = possiveis > pts ? ` de ${possiveis}` : "";
       $(".ac-un").textContent = regra.unidade;
+      // 4.6: a live inteira (passa da meia-noite; zera depois de 1h sem mensagem)
+      const sl = sessaoLive(canal);
+      const temLive = !!(sl && !sl.acabou);
+      $(".ac-live").hidden = !temLive;
+      if (temLive) {
+        $(".ac-lmin").textContent = `${Math.floor(sl.minutos / 60)}h${String(sl.minutos % 60).padStart(2, "0")}`;
+        $(".ac-lpts").textContent = sl.pts; $(".ac-lun").textContent = regra.unidade;
+        $(".ac-ldesde").textContent = `desde ${hhmm(sl.inicio)}`;
+      }
       // tempo desde a última mensagem enviada: passar da janela da regra com a live no ar perde os pontos
       const ult = ler(`ultimo:${canal}`, 0);
       const risco = st === "aovivo" && Date.now() - Math.max(ult, aoVivoDesde) > ALERTA_PAUSA_MS;   // conta a partir do início da live
@@ -522,7 +548,8 @@
         pts: Math.floor(minutos / regra.janela) * regra.pontos,
         possiveis: Math.min(Math.floor(((e.aoVivo || 0) + (e.parado || 0)) / regra.janela) * regra.pontos, Math.floor(tetoMin / regra.janela) * regra.pontos),
         unidade: regra.unidade, janela: regra.janela, ultimo: ler(`ultimo:${canal}`, 0), proximo, versao: VERSAO,
-        ocorrencias: ocorrHoje(canal).slice(-8)
+        ocorrencias: ocorrHoje(canal).slice(-8),
+        live: sessaoLive(canal)          // 4.6: a live inteira, mesmo passando da meia-noite
       };
       try {
         GM_xmlhttpRequest({ method: "POST", url: "https://www.aamcell.com.br/api/painel/kick/relato", timeout: 15000,
