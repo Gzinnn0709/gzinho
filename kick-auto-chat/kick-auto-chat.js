@@ -11,7 +11,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.6.1";
+  const VERSAO = "4.7";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -153,8 +153,10 @@
   const sessaoLive = (canal, agora = Date.now()) => {
     const regra = regraDe(canal);
     const dia = (iso) => { const v = ler(`envios:${canal}:${iso}`, null); return v && Array.isArray(v.t) ? v.t : []; };
-    const t = [...new Set([...dia(isoDia(agora - 86400000)), ...dia(isoDia(agora))])].filter(x => Number.isFinite(x) && x <= agora).sort((a, b) => a - b);
-    if (!t.length) return null;
+    // 4.7: "Zerar" grava um corte — a live passa a contar só o que veio depois dele
+    const corte = ler(`corte:${canal}`, 0) || 0;
+    const t = [...new Set([...dia(isoDia(agora - 86400000)), ...dia(isoDia(agora))])].filter(x => Number.isFinite(x) && x <= agora && x > corte).sort((a, b) => a - b);
+    if (!t.length) return corte && agora - corte < 36 * 3600000 ? { inicio: corte, fim: corte, msgs: 0, minutos: 0, pts: 0, possiveis: 0, acabou: false, zerada: true, buracos: [] } : null;
     let i = t.length - 1;
     while (i > 0 && t[i] - t[i - 1] <= FIM_LIVE_MS) i--;
     const s = t.slice(i), fim = s[s.length - 1];
@@ -379,7 +381,7 @@
       <div class="ac-corpo">
         <div class="ac-st"></div>
         <div class="ac-num"><span>Hoje: <b class="ac-msgs">0</b> msg</span><span>Valendo: <b class="ac-min">0h00</b></span><span>≈ <b class="ac-pts">0</b><span class="ac-poss"></span> <span class="ac-un">pts</span></span></div>
-        <div class="ac-num ac-live" hidden><span>Esta live: <b class="ac-lmin">0h00</b></span><span>≈ <b class="ac-lpts">0</b> <span class="ac-lun">pts</span></span><span class="ac-ldesde"></span></div>
+        <div class="ac-num ac-live" hidden><span><span class="ac-lrot">Esta live</span>: <b class="ac-lmin">0h00</b></span><span>≈ <b class="ac-lpts">0</b> <span class="ac-lun">pts</span></span><span class="ac-ldesde"></span></div>
         <div class="ac-ult"></div>
         <div class="ac-log"></div>
         <div class="ac-alerta" data-al="antiga" hidden></div>
@@ -395,6 +397,7 @@
           <button type="button" data-a="emotes" title="Mandar junto um emote do chat deste canal"></button>
           <button type="button" data-a="avisos" hidden>🔔 Avisos</button>
           <button type="button" data-a="painel" title="Mandar os números para o Meu painel (aamcell.com.br/painel)"></button>
+          <button type="button" data-a="zerar" title="Começar a contagem da live do zero e limpar as ocorrências (o total do painel não muda)">🧹 Zerar</button>
           <button type="button" data-a="desativar" title="Parar de mandar mensagens neste canal">Desativar aqui</button>
         </div>
       </div>`;
@@ -442,12 +445,13 @@
       $(".ac-un").textContent = regra.unidade;
       // 4.6: a live inteira (passa da meia-noite; zera depois de 1h sem mensagem)
       const sl = sessaoLive(canal);
-      const temLive = !!(sl && !sl.acabou);
+      const temLive = !!sl;
       $(".ac-live").hidden = !temLive;
       if (temLive) {
+        $(".ac-lrot").textContent = sl.acabou ? "Última live" : "Esta live";
         $(".ac-lmin").textContent = `${Math.floor(sl.minutos / 60)}h${String(sl.minutos % 60).padStart(2, "0")}`;
         $(".ac-lpts").textContent = sl.pts; $(".ac-lun").textContent = regra.unidade;
-        $(".ac-ldesde").textContent = `desde ${hhmm(sl.inicio)}`;
+        $(".ac-ldesde").textContent = sl.zerada ? "zerada" : `desde ${hhmm(sl.inicio)}`;
       }
       // tempo desde a última mensagem enviada: passar da janela da regra com a live no ar perde os pontos
       const ult = ler(`ultimo:${canal}`, 0);
@@ -742,6 +746,11 @@
         gravar("painelChave", cod.trim()); gravar("painelOk", 0);
         log(cod.trim() ? "Painel conectado: os números vão a cada minuto." : "Painel desconectado.");
         relatar();
+      }
+      if (a === "zerar") {
+        if (!confirm("Zerar a contagem da live e limpar as ocorrências?\n\nO total de peixes no painel não muda.")) return;
+        gravar(`corte:${canal}`, Date.now()); gravar(`ocorr:${canal}:${hoje()}`, []);
+        log("🧹 Zerado: a live conta do zero a partir de agora."); relatar(); atualizarPainel(); return;
       }
       if (a === "desativar") { gravar("canais", canaisAtivos().filter(c => c !== canal)); rotear(true); return; }
       if (a === "fecharDesc") { $('[data-al="descartada"]').hidden = true; return; }
