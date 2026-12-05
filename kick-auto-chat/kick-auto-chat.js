@@ -11,7 +11,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.7";
+  const VERSAO = "4.7.1";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -380,8 +380,8 @@
         <button type="button" class="ac-ico" data-a="min" title="Minimizar">–</button></div>
       <div class="ac-corpo">
         <div class="ac-st"></div>
-        <div class="ac-num"><span>Hoje: <b class="ac-msgs">0</b> msg</span><span>Valendo: <b class="ac-min">0h00</b></span><span>≈ <b class="ac-pts">0</b><span class="ac-poss"></span> <span class="ac-un">pts</span></span></div>
-        <div class="ac-num ac-live" hidden><span><span class="ac-lrot">Esta live</span>: <b class="ac-lmin">0h00</b></span><span>≈ <b class="ac-lpts">0</b> <span class="ac-lun">pts</span></span><span class="ac-ldesde"></span></div>
+        <div class="ac-num ac-hoje"><span>Hoje: <b class="ac-msgs">0</b> msg</span><span>Valendo: <b class="ac-min">0h00</b></span><span>≈ <b class="ac-pts">0</b><span class="ac-poss"></span> <span class="ac-un">pts</span></span></div>
+        <div class="ac-num ac-live" hidden><span><span class="ac-lrot">Esta live</span>: <b class="ac-lmsgs">0</b> msg</span><span>Valendo: <b class="ac-lmin">0h00</b></span><span>≈ <b class="ac-lpts">0</b> <span class="ac-lun">pts</span></span><span class="ac-ldesde"></span></div>
         <div class="ac-ult"></div>
         <div class="ac-log"></div>
         <div class="ac-alerta" data-al="antiga" hidden></div>
@@ -447,10 +447,11 @@
       const sl = sessaoLive(canal);
       const temLive = !!sl;
       $(".ac-live").hidden = !temLive;
+      $(".ac-hoje").hidden = temLive;   // 4.7.1: com a live (ou zerada) mostra só a live; o "hoje" fica só para o total do painel
       if (temLive) {
         $(".ac-lrot").textContent = sl.acabou ? "Última live" : "Esta live";
         $(".ac-lmin").textContent = `${Math.floor(sl.minutos / 60)}h${String(sl.minutos % 60).padStart(2, "0")}`;
-        $(".ac-lpts").textContent = sl.pts; $(".ac-lun").textContent = regra.unidade;
+        $(".ac-lpts").textContent = sl.pts; $(".ac-lmsgs").textContent = sl.msgs; $(".ac-lun").textContent = regra.unidade;
         $(".ac-ldesde").textContent = sl.zerada ? "zerada" : `desde ${hhmm(sl.inicio)}`;
       }
       // tempo desde a última mensagem enviada: passar da janela da regra com a live no ar perde os pontos
