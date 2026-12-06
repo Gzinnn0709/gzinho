@@ -11,7 +11,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.7.1";
+  const VERSAO = "4.8";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -361,6 +361,11 @@
     let proximo = 0, status = "carregando", checagensOff = 0, copiaFora = "", baseFora = null, semCampo = 0, aoVivoDesde = 0;
     let enviando = false, falhasSeguidas = 0, ultimoTexto = "", pulsoLocal = Date.now();
     let bloqueadoAte = 0;
+    // 4.8: o que travou o envio (para o aviso) e quando VOCÊ apertou uma tecla de verdade
+    // (as teclas do script não são "isTrusted"; texto parado no campo sem você digitar = sobra, não é você)
+    let ultimoMotivo = "", ultimaTeclaSua = 0, digitandoDesde = 0, avisouTravado = 0;
+    document.addEventListener("keydown", (e) => { if (e.isTrusted) ultimaTeclaSua = Date.now(); }, true);
+    const voceDigitando = () => Date.now() - ultimaTeclaSua < tempo(60000, "teclaSuaMs");
     let mudoDesde = 0;
     // O Chrome (Economia de memória) "dorme" abas paradas: enquanto isso o script não roda e perde pontos.
     // Quando a aba volta, document.wasDiscarded é true; o pulso de cada minuto diz quanto tempo ficou parada.
@@ -420,7 +425,7 @@
       if (Date.now() - ler(k, 0) < 30 * 60000) return;
       gravar(k, Date.now());
       registrar(canal, `⚠ outra cópia do auto-chat está rodando (${motivo}): no Tampermonkey deixe só uma instalada e ativa`);
-      log("⚠ Tem outra cópia do auto-chat mandando mensagens. No Tampermonkey, apague as antigas e deixe só a 4.5.");
+      log("⚠ Tem outra cópia do auto-chat mandando mensagens. No Tampermonkey, apague as antigas e deixe só uma.");
     };
 
     const relogio = () => {
@@ -539,7 +544,7 @@
     const recarregar = (motivo) => {
       if (Date.now() - ler(`recarga:${canal}`, 0) < tempo(15 * 60000, "recargaGuardaMs")) { log(`⚠ ${motivo} (já recarreguei há pouco)`); return false; }
       const t = (acharInput()?.textContent || "").trim();
-      if (t && !ehNosso(t)) return false;                 // você está digitando: não recarrega
+      if (t && !ehNosso(t) && voceDigitando()) return false;   // você está digitando: não recarrega
       gravar(`recarga:${canal}`, Date.now());
       registrar(canal, `recarreguei a página: ${motivo}`);
       if (T.semRecarregar) { W.__autoChatRecarregou = motivo; return true; }
@@ -611,6 +616,7 @@
     const enviar = async (manual) => {
       if (parado || enviando) return { r: "ocupado" };
       if (slugAtual() !== canal) { log("Você saiu deste canal: não mandei nada."); return { r: "fora" }; }   // trocou de canal na mesma aba
+      if (!manual && !tentarLider(canal)) { ultimoMotivo = "outra aba está mandando"; } else ultimoMotivo = "";
       if (!manual && !tentarLider(canal)) return { r: "semlider", espera: tempo(30000, "semLiderMs") };   // 4.3: só o líder manda sozinho (o botão "Enviar agora" passa)
       if (!manual) {
         const desde = Date.now() - ler(`ultimo:${canal}`, 0);
@@ -618,18 +624,27 @@
       }
       const input = acharInput();
       if (!input) {
-        semCampo++; log("Não achei o campo do chat.");
+        semCampo++; ultimoMotivo = "não achei o campo do chat"; log("Não achei o campo do chat.");
         if (semCampo >= 3) recarregar("o campo do chat sumiu");
         return { r: "semcampo", espera: tempo(40000, "retryMs") };
       }
       semCampo = 0;
       const noCampo = (input.textContent || "").trim();
       if (noCampo) {
-        if (!ehNosso(noCampo)) { log("Você está digitando: tento de novo em 30s"); return { r: "digitando", espera: tempo(30000, "digitandoMs") }; }
-        limparCampo();                                      // sobrou uma frase nossa que não saiu
+        // 4.8: antes esperava "você digitando" para sempre quando sobrava texto no campo (ex.: frase com emote
+        // depois de um timeout) — foi o que travou a live de 05→06/12 das 05:15 às 09:38. Agora: se você não
+        // apertou nenhuma tecla no último minuto, o texto é sobra: limpa e manda.
+        if (!ehNosso(noCampo) && voceDigitando()) {
+          if (!digitandoDesde) digitandoDesde = Date.now();
+          ultimoMotivo = "você está digitando no chat";
+          log("Você está digitando: tento de novo em 30s"); return { r: "digitando", espera: tempo(30000, "digitandoMs") };
+        }
+        if (!ehNosso(noCampo)) registrar(canal, `tinha texto parado no campo do chat ("${noCampo.slice(0, 40)}"): limpei e mandei`);
+        digitandoDesde = 0;
+        limparCampo();                                      // sobrou uma frase nossa (ou texto parado) que não saiu
       }
       const bloq0 = infoBloqueio();
-      if (bloq0) return { r: "bloqueio", espera: tratarBloqueio(bloq0) };
+      if (bloq0) { ultimoMotivo = bloq0.tipo === "lento" ? "chat em modo lento" : "timeout / chat bloqueado"; return { r: "bloqueio", espera: tratarBloqueio(bloq0) }; }
       enviando = true;
       try {
         const txt = textoDoChat();
@@ -809,6 +824,13 @@
       if ((eHoje.minutos || 0) > valido) { eHoje.minutos = valido; gravar(`dia:${canal}:${hoje()}`, eHoje); }
       atualizarPainel();
       if (!enviando && agora - proximo > tempo(90000, "atrasoMs")) agendar(0);   // o relógio do envio se perdeu
+      // 4.8: vigia — ao vivo e sem conseguir mandar há mais de 20 min (fora de timeout): avisa o motivo e recarrega
+      const semMandar = agora - ultimoOk();
+      if (!pausado() && agora > bloqueadoAte && semMandar > tempo(20 * 60000, "travadoMs") && agora - avisouTravado > tempo(15 * 60000, "recargaGuardaMs")) {
+        avisouTravado = agora;
+        registrar(canal, `⚠ ao vivo há ${Math.round(semMandar / 60000)} min sem conseguir mandar${ultimoMotivo ? ` (${ultimoMotivo})` : ""}: recarregando a página`);
+        if (!voceDigitando()) { limparCampo(); recarregar("travou sem mandar"); }
+      }
     }, tempo(60000, "minutoMs"));
     setTimeout(() => { if (parado) return; vigiarFora(); vigia = setInterval(vigiarFora, 5000); }, tempo(15000, "vigiaMs"));
     log("Carregando…");
