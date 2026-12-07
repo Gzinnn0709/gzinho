@@ -11,7 +11,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.8";
+  const VERSAO = "4.9";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -722,6 +722,10 @@
         // a página do canal nem sempre se atualiza sozinha: recarrega a cada 5 checagens offline
         if (checagensOff >= 5 && !T.semRecarregar) { location.reload(); return; }
         log("Live offline: esperando começar.");
+        // 4.9: sinal de vida a cada 10 min mesmo offline — o painel sabe que tem um navegador pronto esperando a live
+        if (Date.now() - ler(`sinalOff:${canal}`, 0) > tempo(10 * 60000, "sinalOffMs") && tentarLider(canal)) {
+          gravar(`sinalOff:${canal}`, Date.now()); relatar();
+        }
         agendar(tempo(60000, "offlineMs"));
         return;
       }
