@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kick auto-chat Gabepeixe
 // @namespace    gzinho
-// @version      4.9.1
+// @version      4.9.2
 // @description  Manda uma mensagem a cada 6-10 min (regra de pontos de cada canal) nos canais da Kick que você ativar, só com a live no ar
 // @match        https://kick.com/*
 // @noframes
@@ -26,7 +26,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.9.1";
+  const VERSAO = "4.9.2";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -40,7 +40,7 @@
   // Uma pausa maior que N minutos não conta, então o intervalo entre mensagens fica sempre abaixo de N
   // (com folga para o modo lento do chat e tentativas que falham). O painel avisa antes de chegar no limite.
   const REGRAS = {
-    gabepeixe: { pontos: 1, janela: 15, unidade: "🐟", intervalo: [8, 2] },   // 1 Peixe a cada 15 min: mensagem a cada 8–10 min
+    gabepeixe: { pontos: 1, janela: 15, unidade: "🐟", intervalo: [7, 5] },   // 1 Peixe a cada 15 min: mensagem a cada 7–12 min (4.9.2: mais variado, menos cara de bot)
     brabox: { pontos: 5, janela: 10, unidade: "pts", intervalo: [6, 2] }        // 5 pontos a cada 10 min: mensagem a cada 6–8 min
   };
   const REGRA_PADRAO = { pontos: 1, janela: 15, unidade: "pts", intervalo: [8, 2] };
@@ -581,6 +581,7 @@
         possiveis: Math.min(Math.floor(((e.aoVivo || 0) + (e.parado || 0)) / regra.janela) * regra.pontos, Math.floor(tetoMin / regra.janela) * regra.pontos),
         unidade: regra.unidade, janela: regra.janela, ultimo: ler(`ultimo:${canal}`, 0), proximo, versao: VERSAO,
         ocorrencias: ocorrHoje(canal).slice(-8),
+        enviadas: ler(`enviadas:${canal}`, []).slice(-6),   // 4.9.2: últimas mensagens que saíram
         live: sessaoLive(canal)          // 4.6: a live inteira, mesmo passando da meia-noite
       };
       try {
@@ -600,6 +601,9 @@
       falhasSeguidas = 0;
       semEmoteAgora = false;   // enviou: pode voltar a usar emote
       log(`${conferida ? "\u2713 Apareceu no chat" : "Enviado"} [${idioma} \u00b7 ${clima}]: "${msg}"`);
+      // 4.9.2: guarda as últimas mensagens enviadas (vão pro painel, para ver o que saiu se der timeout)
+      const env = ler(`enviadas:${canal}`, []); env.push({ h: hhmm(quando), t: String(msg).slice(0, 80), ok: !!conferida });
+      gravar(`enviadas:${canal}`, env.slice(-6));
       atualizarPainel();
     };
     const tratarBloqueio = (bloq) => {
@@ -671,9 +675,27 @@
         ultimoTexto = msg;
         const antes = contarNoChat(frase);
         const campo = acharInput() || input;
+        // 4.9.2: o campo tem que estar VAZIO antes de digitar — antes o texto novo podia grudar numa frase que
+        // tinha ficado no campo (ex.: "kishow demais jogou muito top demais…"), e isso dá cara de spam/bot
+        limparCampo();
+        if ((campo.textContent || "").trim()) {
+          ultimoMotivo = "o campo do chat não limpou";
+          return { r: "falhou", espera: deuErrado("o campo do chat não limpou: não mandei para não grudar frases") };
+        }
         campo.focus();
-        document.execCommand("selectAll", false, null);
+        try {   // cursor DENTRO do campo (o selectAll da página podia deixar o cursor fora e o texto ia parar no fim do que já tinha)
+          const sel = window.getSelection(), rg = document.createRange();
+          rg.selectNodeContents(campo); rg.collapse(false); sel.removeAllRanges(); sel.addRange(rg);
+        } catch (e) {}
         document.execCommand("insertText", false, msg);
+        // confere o que ficou no campo: tem que ser exatamente a nossa frase (+ emote/emoji). Senão, apaga e NÃO manda.
+        const noCampo = (campo.textContent || "").replace(/\s+/g, " ").trim();
+        if (!noCampo.startsWith(frase) || noCampo.length > msg.length + 4) {
+          limparCampo();
+          ultimoMotivo = "texto errado no campo";
+          registrar(canal, `texto estranho no campo ("${noCampo.slice(0, 40)}"): apaguei e não mandei`);
+          return { r: "falhou", espera: deuErrado("texto errado no campo: não mandei") };
+        }
         const vazio = () => !(acharInput()?.textContent || "").trim();
         const tecla = (el, key, code, keyCode) => ["keydown", "keypress", "keyup"].forEach(t =>
           el.dispatchEvent(new KeyboardEvent(t, { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true })));
