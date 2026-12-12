@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kick auto-chat Gabepeixe
 // @namespace    gzinho
-// @version      4.9.3
+// @version      4.9.4
 // @description  Manda uma mensagem a cada 6-10 min (regra de pontos de cada canal) nos canais da Kick que você ativar, só com a live no ar
 // @match        https://kick.com/*
 // @noframes
@@ -26,7 +26,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.9.3";
+  const VERSAO = "4.9.4";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -545,7 +545,17 @@
     const ultimoOk = () => Math.max(ler(`ultimo:${canal}`, 0), aoVivoDesde);
     // frase nossa que ficou no campo (a Kick não aceitou): pode limpar, não é você digitando
     // leftover nosso que ficou no campo: só a frase que acabamos de tentar, ou uma de versão antiga (nunca texto do usuário)
-    const ehNosso = (t) => !!t && (t === ultimoTexto || FRASES_ANTIGAS.has(t));
+    const ehNosso = (t) => !!t && (t === ultimoTexto || FRASES_ANTIGAS.has(t) || !!pareceNosso(t));
+    // 4.9.4: texto do campo normalizado (sem espaços repetidos nem caracteres invisíveis do editor da Kick)
+    const normal = (t) => String(t || "").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+    // 4.9.4: o campo tem EXATAMENTE uma frase nossa (+ no máximo um emoji/emote curto)? Devolve a frase.
+    const pareceNosso = (t) => {
+      const n = normal(t); if (!n) return "";
+      for (const lingua of Object.values(FRASES)) for (const lista of Object.values(lingua)) for (const f of lista)
+        if (n === f || (n.startsWith(f + " ") && n.length - f.length <= 5)) return f;
+      for (const f of FRASES_ANTIGAS) if (n === f) return f;
+      return "";
+    };
     const limparCampo = () => {
       const inp = acharInput(); if (!inp) return;
       inp.focus();
@@ -663,9 +673,8 @@
           ultimoMotivo = "você está digitando no chat";
           log("Você está digitando: tento de novo em 30s"); return { r: "digitando", espera: tempo(30000, "digitandoMs") };
         }
-        if (!ehNosso(noCampo)) registrar(canal, `tinha texto parado no campo do chat ("${noCampo.slice(0, 40)}"): limpei e mandei`);
-        digitandoDesde = 0;
-        limparCampo();                                      // sobrou uma frase nossa (ou texto parado) que não saiu
+        if (!ehNosso(noCampo)) { registrar(canal, `tinha texto parado no campo do chat ("${noCampo.slice(0, 40)}"): troquei pela frase nova`); limparCampo(); }
+        digitandoDesde = 0;   // 4.9.4: sobra nossa não é apagada antes: a frase nova SUBSTITUI (selectAll + insertText)
       }
       const bloq0 = infoBloqueio();
       if (bloq0) { ultimoMotivo = bloq0.tipo === "lento" ? "chat em modo lento" : "timeout / chat bloqueado"; return { r: "bloqueio", espera: tratarBloqueio(bloq0) }; }
@@ -679,23 +688,28 @@
         ultimoTexto = msg;
         const antes = contarNoChat(frase);
         const campo = acharInput() || input;
-        // 4.9.2: o campo tem que estar VAZIO antes de digitar — antes o texto novo podia grudar numa frase que
-        // tinha ficado no campo (ex.: "kishow demais jogou muito top demais…"), e isso dá cara de spam/bot
-        limparCampo();
-        campo.focus();
-        try {   // 4.9.3: seleciona TODO o conteúdo do campo: o texto novo SUBSTITUI o que sobrou (nunca gruda no fim)
-          const sel = window.getSelection(), rg = document.createRange();
-          rg.selectNodeContents(campo); sel.removeAllRanges(); sel.addRange(rg);
-        } catch (e) {}
-        document.execCommand("insertText", false, msg);
-        // confere o que ficou no campo: tem que ser exatamente a nossa frase (+ emote/emoji). Senão, apaga e NÃO manda.
-        const noCampo = (campo.textContent || "").replace(/\s+/g, " ").trim();
-        if (!noCampo.startsWith(frase) || noCampo.length > msg.length + 4) {
+        // 4.9.4: volta ao jeito que funcionou por dias na 4.9.1 — foca, "selecionar tudo" e digita por cima:
+        // a frase nova SUBSTITUI o que estiver no campo. (A 4.9.2/4.9.3 apagava antes e selecionava com Range;
+        // o editor da Kick ignorava isso e a frase velha ficava presa: a live de 12/12 18:30 não mandou nada.)
+        // Depois confere: o campo tem que ter UMA frase nossa só (nunca duas grudadas). Tenta 2 vezes.
+        let noCampo = "", certo = false, fraseFinal = frase;
+        for (let tent = 0; tent < 2 && !certo; tent++) {
+          const c = acharInput() || campo;
+          c.focus();
+          try { document.execCommand("selectAll", false, null); } catch (e) {}
+          document.execCommand("insertText", false, msg);
+          await esperar(150);
+          noCampo = normal((acharInput() || c).textContent);
+          if (noCampo === normal(msg) || (noCampo.startsWith(frase) && noCampo.length <= msg.length + 4)) certo = true;
+          else { const f = pareceNosso(noCampo); if (f) { certo = true; fraseFinal = f; ultimoTexto = noCampo; } }   // ficou uma frase nossa inteira: manda ela
+        }
+        if (!certo) {
           limparCampo();
           ultimoMotivo = "texto errado no campo";
-          registrar(canal, `texto estranho no campo ("${noCampo.slice(0, 40)}"): apaguei e não mandei`);
+          registrar(canal, `texto estranho no campo ("${noCampo.slice(0, 40)}"): não mandei`);
           return { r: "falhou", espera: deuErrado("texto errado no campo: não mandei") };
         }
+        if (fraseFinal !== frase) registrar(canal, `o campo ficou com a frase anterior ("${noCampo.slice(0, 40)}"): mandei ela`);
         const vazio = () => !(acharInput()?.textContent || "").trim();
         const tecla = (el, key, code, keyCode) => ["keydown", "keypress", "keyup"].forEach(t =>
           el.dispatchEvent(new KeyboardEvent(t, { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true })));
