@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kick auto-chat Gabepeixe
 // @namespace    gzinho
-// @version      4.9.2
+// @version      4.9.3
 // @description  Manda uma mensagem a cada 6-10 min (regra de pontos de cada canal) nos canais da Kick que você ativar, só com a live no ar
 // @match        https://kick.com/*
 // @noframes
@@ -26,7 +26,7 @@
 // tick (antes as duas contavam 1 min quando o pulso vencia junto).
 (() => {
   "use strict";
-  const VERSAO = "4.9.2";
+  const VERSAO = "4.9.3";
   // "há 961 min" vira "há 16h01"; acima de 2 dias, "há 3 dias"
   const haTempo = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); if (m < 60) return `${m} min`; if (m < 2880) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`; return `${Math.floor(m / 1440)} dias`; };
   // com @grant o Tampermonkey roda isolado: W é a janela da página (para achar cópias antigas e os testes)
@@ -549,7 +549,11 @@
     const limparCampo = () => {
       const inp = acharInput(); if (!inp) return;
       inp.focus();
-      try { document.execCommand("selectAll", false, null); document.execCommand("delete", false, null); } catch (e) {}
+      // 4.9.3: seleciona o conteúdo DO CAMPO (o selectAll da página às vezes não pega o campo e nada era apagado)
+      const selCampo = () => { try { const sel = window.getSelection(), rg = document.createRange(); rg.selectNodeContents(inp); sel.removeAllRanges(); sel.addRange(rg); } catch (e) {} };
+      selCampo();
+      try { document.execCommand("delete", false, null); } catch (e) {}
+      if ((inp.textContent || "").trim()) { try { document.execCommand("selectAll", false, null); document.execCommand("delete", false, null); } catch (e) {} }
       if ((inp.textContent || "").trim() || inp.querySelector("img, [data-emote-id], .emote")) {   // sobrou (ex.: chip de emote): limpa na marra
         try { inp.innerHTML = ""; } catch (e) {}
         try { inp.textContent = ""; } catch (e) {}
@@ -678,14 +682,10 @@
         // 4.9.2: o campo tem que estar VAZIO antes de digitar — antes o texto novo podia grudar numa frase que
         // tinha ficado no campo (ex.: "kishow demais jogou muito top demais…"), e isso dá cara de spam/bot
         limparCampo();
-        if ((campo.textContent || "").trim()) {
-          ultimoMotivo = "o campo do chat não limpou";
-          return { r: "falhou", espera: deuErrado("o campo do chat não limpou: não mandei para não grudar frases") };
-        }
         campo.focus();
-        try {   // cursor DENTRO do campo (o selectAll da página podia deixar o cursor fora e o texto ia parar no fim do que já tinha)
+        try {   // 4.9.3: seleciona TODO o conteúdo do campo: o texto novo SUBSTITUI o que sobrou (nunca gruda no fim)
           const sel = window.getSelection(), rg = document.createRange();
-          rg.selectNodeContents(campo); rg.collapse(false); sel.removeAllRanges(); sel.addRange(rg);
+          rg.selectNodeContents(campo); sel.removeAllRanges(); sel.addRange(rg);
         } catch (e) {}
         document.execCommand("insertText", false, msg);
         // confere o que ficou no campo: tem que ser exatamente a nossa frase (+ emote/emoji). Senão, apaga e NÃO manda.
