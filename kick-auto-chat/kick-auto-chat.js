@@ -683,9 +683,10 @@
           c.focus();
           try { document.execCommand("selectAll", false, null); } catch (e) {}
           document.execCommand("insertText", false, msg);
-          await esperar(150);
-          noCampo = normal((acharInput() || c).textContent);
-          if (noCampo === normal(msg) || (noCampo.startsWith(frase) && noCampo.length <= msg.length + 4)) certo = true;
+          // o editor da Kick redesenha o campo DEPOIS (às vezes ele fica vazio por um instante): espera até 2 s
+          const bate = (t) => t === normal(msg) || (t.startsWith(frase) && t.length <= msg.length + 4);
+          for (let k = 0; k < 10; k++) { await esperar(200); noCampo = normal((acharInput() || c).textContent); if (bate(noCampo)) break; }
+          if (bate(noCampo)) certo = true;
           else { const f = pareceNosso(noCampo); if (f) { certo = true; fraseFinal = f; ultimoTexto = noCampo; } }   // ficou uma frase nossa inteira: manda ela
         }
         if (!certo) {
